@@ -5,6 +5,21 @@ const recordCount = document.getElementById("recordCount");
 const formTitle   = document.getElementById("formTitle");
 const submitBtn   = document.getElementById("submitBtn");
 const resetBtn    = document.getElementById("resetBtn");
+const imageInput  = document.getElementById("imageInput");
+const imageDialog = document.getElementById("imageDialog");
+const dialogImg   = document.getElementById("dialogImg");
+const dialogTitle = document.getElementById("dialogTitle");
+
+const loginView   = document.getElementById("loginView");
+const appView     = document.getElementById("appView");
+const loginForm   = document.getElementById("loginForm");
+const loginError  = document.getElementById("loginError");
+const headerUser  = document.getElementById("headerUser");
+const userLabel   = document.getElementById("userLabel");
+
+const IMAGE_TYPES = ["image/jpeg", "image/png", "image/webp"];
+const MAX_IMAGE_BYTES = 2 * 1024 * 1024;
+let imageTarget = null; // product whose photo is being uploaded
 
 let editingId = null;   // product_id being edited, or null when adding a new product
 let currentProducts = [];
@@ -19,6 +34,32 @@ function showFeedback(message, type) {
     feedback.textContent = message;
     feedback.className = "feedback " + type;
     feedback.hidden = false;
+}
+
+// Every API call goes through here: an expired or missing login sends the user back to the login page.
+async function api(url, options) {
+    const res = await fetch(url, options);
+    if (res.status === 401) showLogin("Your session has ended. Please log in again.");
+    return res;
+}
+
+function showLogin(message) {
+    appView.hidden = true;
+    headerUser.hidden = true;
+    loginView.hidden = false;
+    loginError.hidden = !message;
+    loginError.textContent = message || "";
+    document.getElementById("username").focus();
+}
+
+function showApp(user) {
+    loginView.hidden = true;
+    appView.hidden = false;
+    headerUser.hidden = false;
+    userLabel.textContent = user.username + " (" + user.role + ")";
+    // A "viewer" only reads: buttons and the form that change data are hidden (the server enforces this too).
+    document.body.classList.toggle("role-viewer", user.role !== "admin");
+    loadProducts();
 }
 
 function actionButton(label, className, onClick) {
@@ -36,7 +77,7 @@ function renderProducts(products) {
 
     if (products.length === 0) {
         tableBody.innerHTML =
-            '<tr><td colspan="10" class="empty-row">No products found.</td></tr>';
+            '<tr><td colspan="11" class="empty-row">No products found.</td></tr>';
     } else {
         products.forEach(p => {
             const row = document.createElement("tr");
@@ -57,8 +98,14 @@ function renderProducts(products) {
             statusTd.appendChild(badge);
             row.appendChild(statusTd);
 
+            const imageTd = document.createElement("td");
+            imageTd.className = "actions";
+            if (p.has_image) imageTd.appendChild(actionButton("View", "button-secondary", () => viewImage(p)));
+            imageTd.appendChild(actionButton(p.has_image ? "Replace" : "Upload", "button-secondary admin-only", () => chooseImage(p)));
+            row.appendChild(imageTd);
+
             const actionsTd = document.createElement("td");
-            actionsTd.className = "actions";
+            actionsTd.className = "actions admin-only";
             actionsTd.appendChild(actionButton("Edit", "button-secondary", () => startEdit(p.product_id)));
             actionsTd.appendChild(actionButton("Delete", "button-danger", () => deleteProduct(p)));
             row.appendChild(actionsTd);
@@ -74,7 +121,8 @@ function renderProducts(products) {
 // READ: GET /api/products
 async function loadProducts() {
     try {
-        const res = await fetch("/api/products");
+        const res = await api("/api/products");
+        if (res.status === 401) return;
         if (!res.ok) throw new Error("Bad response");
         renderProducts(await res.json());
     } catch (error) {
@@ -113,7 +161,7 @@ productForm.addEventListener("submit", async event => {
     const isEdit = editingId !== null;
 
     try {
-        const res = await fetch(isEdit ? "/api/products/" + editingId : "/api/products", {
+        const res = await api(isEdit ? "/api/products/" + editingId : "/api/products", {
             method: isEdit ? "PUT" : "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify(data)
@@ -145,7 +193,7 @@ async function deleteProduct(product) {
     if (!ok) return;
 
     try {
-        const res = await fetch("/api/products/" + product.product_id, { method: "DELETE" });
+        const res = await api("/api/products/" + product.product_id, { method: "DELETE" });
         const result = await res.json();
 
         if (!res.ok) {
@@ -162,10 +210,88 @@ async function deleteProduct(product) {
     }
 }
 
+// IMAGE UPLOAD: PUT /api/products/:id/image (the file is sent as the request body)
+function chooseImage(product) {
+    imageTarget = product;
+    imageInput.value = "";
+    imageInput.click();
+}
+
+imageInput.addEventListener("change", async () => {
+    const file = imageInput.files[0];
+    const product = imageTarget;
+    if (!file || !product) return;
+
+    // Quick checks for a friendly message; the server checks again.
+    if (!IMAGE_TYPES.includes(file.type)) { showFeedback("Choose a JPEG, PNG or WebP image.", "error"); return; }
+    if (file.size > MAX_IMAGE_BYTES) { showFeedback("The image must be 2 MB or smaller.", "error"); return; }
+
+    try {
+        const res = await api("/api/products/" + product.product_id + "/image", {
+            method: "PUT",
+            headers: { "Content-Type": file.type },
+            body: file
+        });
+        const result = await res.json();
+        if (!res.ok) { showFeedback(result.error || "Upload failed.", "error"); return; }
+
+        showFeedback(result.message + " Photo saved for " + product.product_name + ".", "success");
+        await loadProducts();
+    } catch (error) {
+        showFeedback("Cannot reach the server.", "error");
+    }
+});
+
+// IMAGE RETRIEVAL: the server redirects to a temporary signed link of the private bucket.
+function viewImage(product) {
+    dialogTitle.textContent = product.product_name + " (" + product.sku + ")";
+    dialogImg.src = "/api/products/" + product.product_id + "/image?t=" + Date.now();
+    imageDialog.showModal();
+}
+
+document.getElementById("dialogClose").addEventListener("click", () => imageDialog.close());
+imageDialog.addEventListener("close", () => { dialogImg.removeAttribute("src"); });
+
 // "Clear" / "Cancel" returns the form to add mode.
 productForm.addEventListener("reset", () => {
     feedback.hidden = true;
     setEditMode(null);
 });
 
-loadProducts(); // GET /api/products when the page opens
+// LOGIN: POST /api/login. The server answers with a session cookie that JavaScript cannot read.
+loginForm.addEventListener("submit", async event => {
+    event.preventDefault();
+    try {
+        const res = await fetch("/api/login", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+                username: loginForm.elements.username.value,
+                password: loginForm.elements.password.value
+            })
+        });
+        const result = await res.json();
+        loginForm.reset();
+        if (!res.ok) { showLogin(result.error || "Login failed."); return; }
+        showApp(result);
+    } catch (error) {
+        showLogin("Cannot reach the server.");
+    }
+});
+
+document.getElementById("logoutBtn").addEventListener("click", async () => {
+    await fetch("/api/logout", { method: "POST" }).catch(() => {});
+    productForm.reset();
+    tableBody.innerHTML = "";
+    showLogin();
+});
+
+// When the page opens: continue an existing session, or ask for a login.
+(async () => {
+    try {
+        const res = await fetch("/api/session");
+        if (res.ok) showApp(await res.json()); else showLogin();
+    } catch (error) {
+        showLogin("Cannot reach the server.");
+    }
+})();

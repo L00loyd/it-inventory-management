@@ -4,9 +4,11 @@
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
-    "test": "node --test test/crud.test.js"
+    "test": "node --test test/crud.test.js test/storage.test.js test/security.test.js"
   },
   "dependencies": {
+    "@aws-sdk/client-s3": "^3.1179.0",
+    "@aws-sdk/s3-request-presigner": "^3.1179.0",
     "dotenv": "^18.0.10",
     "express": "^4.19.2",
     "pg": "^8.23.1"

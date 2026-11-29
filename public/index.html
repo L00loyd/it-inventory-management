@@ -11,12 +11,35 @@
     <header class="site-header">
         <div class="header-inner">
             <div><h1>IT Inventory Management</h1></div>
-            <span class="header-label">Administrator</span>
+            <div id="headerUser" class="header-user" hidden>
+                <span id="userLabel" class="header-label"></span>
+                <button type="button" id="logoutBtn" class="button button-small button-secondary">Log out</button>
+            </div>
         </div>
     </header>
 
-    <main class="container">
-        <section class="panel">
+    <main id="loginView" class="container" hidden>
+        <section class="panel login-panel">
+            <h2>Log in</h2>
+            <div id="loginError" class="feedback error" role="alert" hidden></div>
+            <form id="loginForm">
+                <div class="form-group">
+                    <label for="username">Username</label>
+                    <input type="text" id="username" name="username" autocomplete="username" required>
+                </div>
+                <div class="form-group">
+                    <label for="password">Password</label>
+                    <input type="password" id="password" name="password" autocomplete="current-password" required>
+                </div>
+                <div class="form-actions">
+                    <button type="submit" class="button button-primary">Log in</button>
+                </div>
+            </form>
+        </section>
+    </main>
+
+    <main id="appView" class="container" hidden>
+        <section class="panel admin-only">
             <h2 id="formTitle">Add New Product</h2>
 
             <div id="feedback" class="feedback" role="status" aria-live="polite" hidden></div>
@@ -82,7 +105,7 @@
                         <tr>
                             <th>ID</th><th>SKU</th><th>Product</th><th>Category</th>
                             <th>Supplier</th><th>Unit Price</th><th>Stock</th>
-                            <th>Reorder</th><th>Status</th><th>Actions</th>
+                            <th>Reorder</th><th>Status</th><th>Image</th><th class="admin-only">Actions</th>
                         </tr>
                     </thead>
                     <tbody id="productTableBody"></tbody>
@@ -90,6 +113,16 @@
             </div>
         </section>
     </main>
+
+    <input type="file" id="imageInput" accept="image/jpeg,image/png,image/webp" hidden>
+
+    <dialog id="imageDialog" class="image-dialog">
+        <h3 id="dialogTitle"></h3>
+        <img id="dialogImg" alt="Product photo">
+        <div class="form-actions">
+            <button type="button" id="dialogClose" class="button button-secondary">Close</button>
+        </div>
+    </dialog>
 
     <footer class="site-footer"><p>IT Inventory Management System</p></footer>
 </body>

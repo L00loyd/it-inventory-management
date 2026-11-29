@@ -25,6 +25,10 @@ CREATE TABLE IF NOT EXISTS products (
     reorder_level   INT NOT NULL DEFAULT 0 CHECK (reorder_level >= 0)
 );
 
+-- Task 4(iii): the product photo lives in object storage; only its key is stored here.
+-- (ADD COLUMN IF NOT EXISTS also upgrades a database created before this column existed.)
+ALTER TABLE products ADD COLUMN IF NOT EXISTS image_key VARCHAR(255);
+
 -- SKU must be unique, ignoring upper/lower case (same rule the API enforces).
 CREATE UNIQUE INDEX IF NOT EXISTS products_sku_lower_key ON products (LOWER(sku));
 CREATE INDEX IF NOT EXISTS products_category_idx ON products (category_id);

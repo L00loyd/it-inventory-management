@@ -1,9 +1,27 @@
 const express = require("express");
 const path = require("path");
+const crypto = require("crypto");
 const db = require("./db");
+const storage = require("./storage");
+const auth = require("./auth");
 
 const app = express();
 const PORT = process.env.PORT || 3000;
+
+app.disable("x-powered-by");   // do not advertise the framework
+app.set("trust proxy", 1);     // Render sits in front: use its forwarded address and protocol
+
+// Basic security headers on every response.
+app.use((req, res, next) => {
+  res.set({
+    "X-Content-Type-Options": "nosniff",            // the browser must not guess file types
+    "X-Frame-Options": "DENY",                      // the app cannot be placed inside another site's frame
+    "Referrer-Policy": "no-referrer"
+  });
+  if (req.secure) res.set("Strict-Transport-Security", "max-age=15552000");   // HTTPS only (180 days)
+  if (req.path.startsWith("/api/")) res.set("Cache-Control", "no-store");     // never cache API data
+  next();
+});
 
 app.use(express.json({ limit: "10kb" }));
 app.use(express.static(path.join(__dirname, "public")));
@@ -19,7 +37,8 @@ const PRODUCT_SELECT = `
          c.category_name AS category,
          s.company_name  AS supplier,
          p.unit_price::float8 AS unit_price,
-         p.stock_quantity, p.reorder_level
+         p.stock_quantity, p.reorder_level,
+         (p.image_key IS NOT NULL) AS has_image
   FROM products p
   JOIN categories c ON c.category_id = p.category_id
   JOIN suppliers  s ON s.supplier_id = p.supplier_id`;
@@ -113,8 +132,15 @@ const duplicateSku = res => res.status(409).json({ error: "This SKU already exis
 // Health check: proves the app can reach the cloud database.
 app.get("/api/health", wrap(async (req, res) => {
   await db.query("SELECT 1");
-  res.json({ status: "ok", database: "connected" });
+  res.json({ status: "ok", database: "connected", storage: storage.enabled ? "configured" : "off" });
 }));
+
+// Login, logout and "who am I" are open. Everything below this line needs a valid session;
+// changing data (POST, PUT, DELETE) also needs the admin role.
+app.post("/api/login", auth.handlers.login);
+app.post("/api/logout", auth.handlers.logout);
+app.get("/api/session", auth.handlers.session);
+app.use("/api", auth.requireLogin);
 
 // READ (all): GET /api/products
 app.get("/api/products", wrap(async (req, res) => {
@@ -202,10 +228,81 @@ app.delete("/api/products/:id", wrap(async (req, res) => {
   if (!id) return res.status(400).json({ error: "Invalid product id." });
 
   const { rows } = await db.query(
-    "DELETE FROM products WHERE product_id = $1 RETURNING product_id, sku, product_name", [id]
+    "DELETE FROM products WHERE product_id = $1 RETURNING product_id, sku, product_name, image_key", [id]
   );
   if (!rows.length) return res.status(404).json({ error: "Product not found." });
-  res.json({ message: "Product deleted.", product: rows[0] });
+
+  // Remove the photo from object storage too (best effort: the record is already gone).
+  const { image_key, ...product } = rows[0];
+  if (image_key && storage.enabled) await storage.remove(image_key).catch(err => console.error("Image cleanup failed:", err.message));
+  res.json({ message: "Product deleted.", product });
+}));
+
+// ---------------------------------------------------------------------------
+// Object storage workflow (Task 4 iii): product photo upload and retrieval.
+// The file goes to a private bucket; PostgreSQL keeps only the object key.
+// ---------------------------------------------------------------------------
+const IMAGE_TYPES = { "image/jpeg": "jpg", "image/png": "png", "image/webp": "webp" };
+const MAX_IMAGE_BYTES = 2 * 1024 * 1024;   // 2 MB
+
+// Look at the first bytes ("magic numbers"), because the Content-Type header can be faked.
+function detectImageType(b) {
+  if (b.length > 12 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return "image/jpeg";
+  if (b.length > 8 && b.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return "image/png";
+  if (b.length > 12 && b.toString("latin1", 0, 4) === "RIFF" && b.toString("latin1", 8, 12) === "WEBP") return "image/webp";
+  return null;
+}
+const storageOff = res => res.status(503).json({ error: "File storage is not configured." });
+
+// UPLOAD: PUT /api/products/:id/image   (raw image bytes in the body)
+app.put("/api/products/:id/image",
+  express.raw({ type: Object.keys(IMAGE_TYPES), limit: MAX_IMAGE_BYTES }),
+  wrap(async (req, res) => {
+    const id = readId(req.params.id);
+    if (!id) return res.status(400).json({ error: "Invalid product id." });
+    if (!storage.enabled) return storageOff(res);
+
+    const declared = String(req.headers["content-type"] || "").split(";")[0].trim().toLowerCase();
+    if (!IMAGE_TYPES[declared]) return res.status(415).json({ error: "Only JPEG, PNG or WebP images are accepted." });
+    if (!Buffer.isBuffer(req.body) || req.body.length === 0) return res.status(400).json({ error: "The file is empty." });
+    if (detectImageType(req.body) !== declared) return res.status(400).json({ error: "The file content does not match its image type." });
+
+    const current = await db.query("SELECT image_key FROM products WHERE product_id = $1", [id]);
+    if (!current.rowCount) return res.status(404).json({ error: "Product not found." });
+
+    // The key is generated by the server; the original file name is never used.
+    const key = "products/" + id + "/" + crypto.randomUUID() + "." + IMAGE_TYPES[declared];
+    await storage.put(key, req.body, declared);
+
+    let saved;
+    try {
+      saved = await db.query("UPDATE products SET image_key = $1 WHERE product_id = $2", [key, id]);
+    } catch (err) {
+      await storage.remove(key).catch(() => {});   // do not leave an orphan file behind
+      throw err;
+    }
+    if (!saved.rowCount) {                          // product was deleted while uploading
+      await storage.remove(key).catch(() => {});
+      return res.status(404).json({ error: "Product not found." });
+    }
+
+    const old = current.rows[0].image_key;          // replace: remove the previous photo
+    if (old) await storage.remove(old).catch(err => console.error("Old image cleanup failed:", err.message));
+
+    res.json({ message: "Image uploaded.", product_id: id, content_type: declared, size_bytes: req.body.length });
+  }));
+
+// RETRIEVE: GET /api/products/:id/image  -> 302 redirect to a signed link valid for 5 minutes
+app.get("/api/products/:id/image", wrap(async (req, res) => {
+  const id = readId(req.params.id);
+  if (!id) return res.status(400).json({ error: "Invalid product id." });
+  if (!storage.enabled) return storageOff(res);
+
+  const { rows } = await db.query("SELECT image_key FROM products WHERE product_id = $1", [id]);
+  if (!rows.length || !rows[0].image_key) return res.status(404).json({ error: "No image for this product." });
+
+  res.set("Cache-Control", "no-store");
+  res.redirect(302, await storage.signedUrl(rows[0].image_key));
 }));
 
 app.use("/api", (req, res) => res.status(404).json({ error: "Not found." }));
@@ -220,6 +317,12 @@ app.use((err, req, res, next) => {
   if (err.type === "entity.parse.failed") return res.status(400).json({ error: "Request body is not valid JSON." });
   if (err.type === "entity.too.large") return res.status(413).json({ error: "Request body is too large." });
 
+  if (err.code === "STORAGE_OFF") return storageOff(res);
+  if (err.$metadata) {                 // an error returned by the object-storage service
+    console.error(req.method, req.originalUrl, "- storage:", err.name, err.message);
+    return res.status(502).json({ error: "File storage is temporarily unavailable." });
+  }
+
   console.error(req.method, req.originalUrl, "-", err.code || "", err.message);
   if (DB_DOWN.has(err.code) || /timeout|terminated/i.test(err.message))
     return res.status(503).json({ error: "Database is temporarily unavailable." });
@@ -230,6 +333,8 @@ app.use((err, req, res, next) => {
 // Start-up
 // ---------------------------------------------------------------------------
 async function start(port = PORT) {
+  const problem = auth.configProblem();     // refuse to run without login protection
+  if (problem) throw new Error(problem);
   const { firstRun } = await db.initDatabase();
   console.log(firstRun ? "Database created and seeded." : "Database ready.");
   return new Promise(resolve => {

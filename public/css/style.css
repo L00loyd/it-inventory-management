@@ -434,3 +434,51 @@ tbody tr:hover {
 .button-danger:hover {
     background: #fff0f0;
 }
+
+/* Product photo viewer */
+.image-dialog {
+    border: 1px solid #d5dbe3;
+    border-radius: 8px;
+    padding: 20px;
+    max-width: min(92vw, 520px);
+}
+
+.image-dialog::backdrop {
+    background: rgba(0, 0, 0, 0.45);
+}
+
+.image-dialog h3 {
+    margin: 0 0 12px;
+    font-size: 16px;
+}
+
+.image-dialog img {
+    display: block;
+    max-width: 100%;
+    max-height: 60vh;
+    margin: 0 auto;
+}
+
+/* Login page and role-based display */
+.login-panel {
+    max-width: 380px;
+    margin: 60px auto;
+}
+
+.login-panel .form-group {
+    margin-bottom: 14px;
+}
+
+.header-user {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+}
+
+.role-viewer .admin-only {
+    display: none !important;
+}
+
+[hidden] {
+    display: none !important;
+}

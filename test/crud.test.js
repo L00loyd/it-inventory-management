@@ -1,16 +1,18 @@
 // Integration tests: real HTTP requests -> Express -> the PostgreSQL database in DATABASE_URL.
 // Run with:  npm test      (needs DATABASE_URL; creates and removes its own TST- rows)
+process.env.SESSION_SECRET ||= "test-session-secret-0123456789abcdef0123456789";
+process.env.ADMIN_PASSWORD ||= "admin-test-pass";
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const db = require("../db");
 const { start } = require("../server");
 
-let server, base;
+let server, base, cookie;
 
 const json = (method, url, body) =>
   fetch(base + url, {
     method,
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", Cookie: cookie },
     body: body === undefined ? undefined : typeof body === "string" ? body : JSON.stringify(body)
   }).then(async res => ({ status: res.status, body: await res.json() }));
 
@@ -23,6 +25,11 @@ test.before(async () => {
   if (!db.hasConfig) throw new Error("Set DATABASE_URL before running the tests.");
   server = await start(0);
   base = "http://127.0.0.1:" + server.address().port;
+  const login = await fetch(base + "/api/login", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ username: "admin", password: process.env.ADMIN_PASSWORD })
+  });
+  cookie = login.headers.get("set-cookie").split(";")[0];   // "session=..."
   await db.query("DELETE FROM products WHERE sku LIKE 'TST-%'");
 });
 
